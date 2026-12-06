@@ -56,27 +56,30 @@ macx {
     ICON = icons/QUVCView.icns
     QMAKE_INFO_PLIST = Info.plist
     CONFIG += app_bundle
-    OPENCV_PATH = /opt/homebrew/Cellar/opencv/4.10.0_12/
 
+    # Qt 6.7's <QtCore/qyieldcpu.h> calls __yield() on ARM without including
+    # <arm_acle.h>. Newer clang/SDKs treat the implicit declaration as an
+    # error, so force-include the ACLE header on Apple Silicon builds.
+    contains(QMAKE_HOST.arch, arm64) {
+        QMAKE_CXXFLAGS += -include arm_acle.h
+    }
 
-    #include OpenCV and automatically select version
-    OPENCV_PATH = $$files(/usr/local/Cellar/opencv/*)
-    message(Using OpenCV at: $$OPENCV_PATH)
-
-    LIBS += -L/$$OPENCV_PATH/lib/ \
-            -lopencv_core \
-            -lopencv_imgproc \
-            -lopencv_videoio
-
-    INCLUDEPATH += $$OPENCV_PATH/include/opencv4
-    DEPENDPATH += $$OPENCV_PATH/include
-
-    LIBUVC_PATH = /opt/homebrew/Cellar/libuvc/0.0.7/
-    LIBUVC_PATH = $$files(/usr/local/Cellar/libuvc/*)
-    message(Using libUVC at: $$LIBUVC_PATH)
-    LIBS += -L/$$LIBUVC_PATH/lib/ \
-            -luvc
-
-    INCLUDEPATH += $$LIBUVC_PATH/include
-    DEPENDPATH += $$LIBUVC_PATH/include
+    # macOS SDK 14+ dropped the deprecated AGL framework, but Qt 6.7 still
+    # lists -framework AGL as a GUI dependency. The app doesn't use AGL;
+    # point the linker at an empty .tbd stub so the reference resolves.
+    # See macos/README.md.
+    QMAKE_LFLAGS += -F$$PWD/macos
 }
+
+# Locate OpenCV and libuvc through pkg-config so the build works no matter
+# where Homebrew installs them (Intel /usr/local or Apple Silicon /opt/homebrew)
+# and regardless of the exact library version.
+QT_CONFIG -= no-pkg-config
+CONFIG += link_pkgconfig
+PKGCONFIG += libuvc
+# OpenCV: take only the include path from pkg-config and link just the modules
+# QUVCView uses. `pkg-config --libs opencv4` lists every module (dnn, gapi, ...),
+# which pulls in protobuf/abseil and breaks at launch whenever Homebrew upgrades
+# those without rebuilding opencv ("Library not loaded: libabsl_...").
+QMAKE_CXXFLAGS += $$system(pkg-config --cflags opencv4)
+LIBS += -L$$system(pkg-config --variable=libdir opencv4) -lopencv_core -lopencv_imgproc -lopencv_videoio
