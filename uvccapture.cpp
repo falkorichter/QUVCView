@@ -44,11 +44,11 @@ void UVCCapture::setup()
  */
 int UVCCapture::initUVC()
 {
-    if(m_uvc_open) {
+    if(m_uvc_open && m_context != nullptr) {
         qDebug()<<"UVC already open";
-        m_uvc_open = true;
         return 0;
     }
+    m_context = nullptr;
     /* Initialize a UVC service context. Libuvc will set up its own libusb
    * context. Replace NULL with a libusb_context pointer to run libuvc
    * from an existing libusb context. */
@@ -74,9 +74,12 @@ void UVCCapture::findDevices()
 {
     if(m_context == nullptr) {
         qDebug()<<"Warning: no UVC service context";
-        initUVC();
+        if(initUVC() != 0 || m_context == nullptr) {
+            emit foundDevices(QVector<UVCCaptureDescriptor>());
+            return;
+        }
     }
-    uvc_device_t **list;
+    uvc_device_t **list = nullptr;
     m_error = uvc_get_device_list(m_context, &list);
     if(m_error < 0 ) {
         handleError(m_error);
@@ -113,7 +116,9 @@ void UVCCapture::findDevices()
         uvc_free_device_descriptor(desc);
     }
     // free the device list when finished
-    uvc_free_device_list(list, 1);
+    if(list != nullptr) {
+        uvc_free_device_list(list, 1);
+    }
 
     emit foundDevices(devices);
 }
@@ -268,37 +273,29 @@ void UVCCapture::test()
  */
 void UVCCapture::closeUVC()
 {
-    // only close if uvc is open
-    if(m_uvc_open) {
+    // Release everything that is open, each part on its own, and reset the
+    // pointers: uvc_exit() frees the context, and keeping the stale pointer
+    // made a later openDevice()/findDevices() call libusb with freed memory.
+    stopStream();
 
-        // stop stream if applicable
-        stopStream();
-
-        // the device handle is valid only if the device is open
-        if(m_devh != nullptr)
-        {
-            uvc_close(m_devh);
-            m_devh = nullptr;
-            qDebug()<<"closed device";
-        }
-        else {
-            qDebug()<<"device alread closed";
-            return;
-        }
-
+    if(m_devh != nullptr) {
+        uvc_close(m_devh);
+        m_devh = nullptr;
+        qDebug()<<"closed device";
+    }
+    if(m_dev != nullptr) {
         /* Release the device descriptor */
         uvc_unref_device(m_dev);
-
+        m_dev = nullptr;
+    }
+    if(m_context != nullptr) {
         /* Close the UVC context. This closes and cleans up any existing device handles,
         * and it closes the libusb context if one was not provided. */
         uvc_exit(m_context);
-
-        m_uvc_open = false;
+        m_context = nullptr;
         qDebug()<<"UVC closed";
     }
-    else {
-        qDebug()<<"UVC alread closed";
-    }
+    m_uvc_open = false;
 }
 
 void UVCCapture::setCaptureProperties(UVCCapture::UVCCaptureProperties properties)
@@ -317,14 +314,13 @@ void UVCCapture::setCaptureProperties(UVCCapture::UVCCaptureProperties propertie
  */
 int UVCCapture::openDevice(int vid, int pid, QString serial_number)
 {
-    // if UVC is already open, close and re-open
-    if(m_uvc_open) {
-        // attempt to close first
-        closeUVC();
-    }
+    // close whatever is open (stream, device, context) and start fresh
+    closeUVC();
 
-    // uvc should always be closed here, so init
-    initUVC();
+    if(initUVC() != 0 || m_context == nullptr) {
+        qDebug()<<"Cannot open device: no UVC context";
+        return m_error;
+    }
 
     qDebug()<<"Opening UVC device vid:"<<vid<<"pid"<<pid<<"sn"<<serial_number;
     /* If serial number is detected, filter devices by: vendor_id, product_id, and serial_number */
