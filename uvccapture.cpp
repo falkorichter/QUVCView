@@ -328,7 +328,11 @@ int UVCCapture::openDevice(int vid, int pid, QString serial_number)
 
     qDebug()<<"Opening UVC device vid:"<<vid<<"pid"<<pid<<"sn"<<serial_number;
     /* If serial number is detected, filter devices by: vendor_id, product_id, and serial_number */
-    const char* sn = serial_number.isEmpty() ? nullptr : serial_number.toUtf8().constData();
+    // Keep the UTF-8 bytes alive for the call: toUtf8() returns a temporary, so
+    // taking constData() of it directly leaves a dangling pointer and
+    // uvc_find_device() then compares the serial number against freed memory.
+    const QByteArray sn_utf8 = serial_number.toUtf8();
+    const char* sn = serial_number.isEmpty() ? nullptr : sn_utf8.constData();
     m_error = uvc_find_device(m_context, &m_dev, vid, pid, sn);
     if (m_error < 0) {
         handleError(m_error);
